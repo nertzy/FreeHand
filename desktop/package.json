@@ -15,7 +15,7 @@
     "test:build-deps": "node ../tests/desktop_build_dependencies.js"
   },
   "devDependencies": {
-    "electron": "^45.0.0",
+    "electron": "^45.5.0",
     "electron-builder": "^26.0.0"
   },
   "build": {
