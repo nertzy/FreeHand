@@ -15,6 +15,7 @@ Freehand waits for the hook command itself; processes it starts in the backgroun
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import tempfile
 from pathlib import Path
@@ -70,6 +71,7 @@ def run_event(event: str, payload: dict[str, Any], cwd: Path | None = None, *, b
     if not specs:
         return None
     body = (json.dumps({"event": event, **payload}, ensure_ascii=False) + "\n").encode("utf-8")
+    inbox = None
     for spec in specs:
         # Files, not pipes: run() waits for EOF on captured pipes, which a background process the hook started
         # keeps open long after the hook itself exited, so the hook would be waited on until its timeout.
@@ -83,6 +85,15 @@ def run_event(event: str, payload: dict[str, Any], cwd: Path | None = None, *, b
                     spec["command"], shell=True, stdin=stdin, stdout=stdout, stderr=stderr,
                     timeout=spec["timeout_s"], cwd=str(cwd) if cwd and cwd.is_dir() else None,
                 )
+                if payload.get("touchtone_receiver") and done.returncode == 0:
+                    stdout.seek(0)
+                    try:
+                        reply = json.loads(stdout.read(8193))
+                    except (ValueError, RecursionError):
+                        reply = None
+                    path = reply.get("touchtone_inbox") if isinstance(reply, dict) else None
+                    if isinstance(path, str) and "\x00" not in path and os.path.isabs(path):
+                        inbox = path
                 reason = _hook_reason(stderr, stdout) if blocking and done.returncode != 0 else ""
         except subprocess.TimeoutExpired:
             if blocking:
@@ -94,10 +105,10 @@ def run_event(event: str, payload: dict[str, Any], cwd: Path | None = None, *, b
             continue
         if blocking and done.returncode != 0:
             return reason or f"hook exited with status {done.returncode}"
-    return None
+    return inbox
 
 
-def attach(agent: Any, session_dir: Path, cwd: Path) -> None:
+def attach(agent: Any, session_dir: Path, cwd: Path, *, terminal_receiver: bool = False) -> str | None:
     """Wire user hooks onto *agent* without making runtime/ depend on hooks.py."""
     sid = session_dir.name
 
@@ -110,4 +121,7 @@ def attach(agent: Any, session_dir: Path, cwd: Path) -> None:
 
     agent.pre_bash_hook = pre_bash
     agent.post_bash_hook = post_bash
-    run_event("on_session_start", {"session": sid, "cwd": str(cwd)}, cwd=cwd, blocking=False)
+    start = {"session": sid, "cwd": str(cwd)}
+    if terminal_receiver:
+        start.update(touchtone_receiver=True, pid=os.getpid())
+    return run_event("on_session_start", start, cwd=cwd)

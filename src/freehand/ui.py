@@ -41,7 +41,7 @@ from rich.table import Table
 from rich.text import Text
 
 from freehand import (__version__, attachments, brand, cli, connections, export, hooks, inputs, meter, session,
-                      style, tui, usercommands)
+                      style, touchtone, tui, usercommands)
 from freehand.runtime import auth, providers
 from freehand.runtime.agent import Agent, Cancelled, SessionBusy, image_part, plan_signs
 from freehand.snapshots import SnapshotConflict, SnapshotError, Snapshots
@@ -1338,7 +1338,10 @@ class Interactive:
         self.agent.login_hint = "/login"           # a failed sign-in is fixed from here, without leaving
         self.agent.observer = self.observe
         self.agent.steerable = True                # someone types here: a message can steer a running response
-        hooks.attach(self.agent, session_dir, self.cwd)
+        inbox = hooks.attach(self.agent, session_dir, self.cwd, terminal_receiver=True)
+        self.peer_inbox = Path(inbox) if inbox else None
+        self.peer_waiting = 0
+        self.peer_check_at = 0.0
         self.resumed = bool(self.agent.start())
         self.fresh = not self.resumed or not self.agent.items
         self.renderer.workdir = Path(self.agent.cfg.get("workdir") or self.cwd)
@@ -1465,6 +1468,8 @@ class Interactive:
                 note += " · ↑ takes it back"
             out += [("class:rule", "\n" + PIPE + "  "), ("class:accent", "↳ "),
                     ("class:dim", tui.fit(first, max(width - 8 - len(note), 12)) + note)]
+        if self.peer_waiting:
+            out.append(("class:accent", f"\n 📞 {self.peer_waiting} waiting"))
         return out
 
     @property
@@ -1565,7 +1570,28 @@ class Interactive:
                              vim=settings.get("editor_mode") == "vim")
         kind = settings.get("context_bar")
         area.bar_kind = kind if kind in meter.KINDS else "wide"
+        area.app.before_render += self.check_peer_inbox
         return area
+
+    def check_peer_inbox(self, app: Any) -> None:
+        # The input application's event loop owns turn starts. It doesn't render during a login, picker or shell.
+        now = time.monotonic()
+        if not self.peer_inbox or app.is_done or now < self.peer_check_at:
+            return
+        self.peer_check_at = now + 0.75
+        try:
+            waiting = touchtone.pending(self.peer_inbox, self.dir.name)
+        except OSError:
+            return
+        self.peer_waiting = len(waiting)
+        if self.busy or not waiting or session.credentials_problem(self.agent.cfg):
+            return
+        calls = touchtone.take(waiting)
+        self.peer_waiting = 0
+        if calls:
+            names = ", ".join(dict.fromkeys(c.sender for c in calls))
+            self.renderer.notice("📞 Touchtone · " + names)
+            self.start_turn(touchtone.batch(calls))       # never parse peer text as a command, mention or attachment
 
     def banner(self) -> None:
         """The welcome at the top of a clean page, then the resumed conversation if there is one."""

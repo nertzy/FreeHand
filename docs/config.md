@@ -367,6 +367,17 @@ hidden temporary file until it exits.
 
 See [Trust and permissions](usage.md#trust-and-permissions).
 
+### Receiving Touchtone messages in a terminal
+
+An interactive terminal advertises `"touchtone_receiver": true` and its `pid` in the `on_session_start` event.
+A user-configured Touchtone registration hook can opt in by printing one JSON object with `touchtone_inbox` set to
+its absolute, per-session inbox directory. Other hook output is ignored. No hook means no listener.
+
+The terminal shows the sender and starts a turn when idle. While busy it shows a waiting count and delivers the
+waiting calls together after the turn ends. Calls never type into the editor or run as slash or shell commands.
+Delivery is best-effort: claiming a file hands it to the terminal, not a receipt that the model answered. Invalid
+files, files larger than 1 MiB and calls addressed to another session stay on disk. A closed terminal does not wake.
+
 ### Interface
 
 | Key | Values | Default | Meaning |
