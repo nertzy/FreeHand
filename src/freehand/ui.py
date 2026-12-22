@@ -1331,14 +1331,21 @@ class Interactive:
         if first and self.setup_due:
             self.prefill = first
 
+    def terminal_event(self, event: str, **fields: Any) -> None:
+        hooks.run_event(event, {"interface": "terminal", "session": self.dir.name, "cwd": str(self.cwd), **fields},
+                        cwd=self.cwd, blocking=False)
+
     def open(self, session_dir: Path) -> None:
+        if hasattr(self, "dir"):
+            self.terminal_event("on_session_end")
         self.dir = session_dir
+        self.titling = False
         self.agent = Agent(session_dir)
         self.agent.log_to_stderr = False
         self.agent.login_hint = "/login"           # a failed sign-in is fixed from here, without leaving
         self.agent.observer = self.observe
         self.agent.steerable = True                # someone types here: a message can steer a running response
-        inbox = hooks.attach(self.agent, session_dir, self.cwd, terminal_receiver=True)
+        inbox = hooks.attach(self.agent, session_dir, self.cwd, interface="terminal", terminal_receiver=True)
         self.peer_inbox = Path(inbox) if inbox else None
         self.peer_waiting = 0
         self.peer_check_at = 0.0
@@ -1698,6 +1705,7 @@ class Interactive:
                 finally:
                     self.terminal_theme.close()
         finally:
+            self.terminal_event("on_session_end")
             if self.log is not None:
                 # prompt_toolkit turns line wrapping off while it draws and back on only in a "done" frame, which
                 # hold_screen skips; left off, every long line in the shell afterwards is cut at the edge.
@@ -1853,10 +1861,12 @@ class Interactive:
                                          "message is back in the input.", "warn")
                     self.prefill = text
                     return None
+                self.terminal_event("on_input", text=text, queued=True)
                 self.queued.append(text)
                 self.sent_as[text] = model_text
                 self.agent.queue_message(model_text)
                 return None
+        self.terminal_event("on_input", text=text, queued=False)
         self.renderer.user(stripped, labels)
         for note in problems:
             self.renderer.info(Text(note, style="warn"))
@@ -1945,6 +1955,7 @@ class Interactive:
                     self.return_pending()
                     self.stopping = False
                     self.renderer.close_line()
+                    self.terminal_event("on_idle")
                     self.busy = False
                 self.refresh()
 
@@ -2083,8 +2094,7 @@ class Interactive:
         self.renderer.settle()
         self.renderer.close_line()
         elapsed = time.time() - t0
-        hooks.run_event("post_turn", {"session": self.dir.name, "cwd": str(self.cwd), "status": status,
-                                      "elapsed_s": round(elapsed, 1)}, cwd=self.cwd, blocking=False)
+        self.terminal_event("post_turn", status=status, elapsed_s=round(elapsed, 1))
         if status == "context_full":
             self.renderer.close_turn(Text(f"The conversation no longer fits: {summary}. /context opens the transcript so "
                                           "you can cut it down (the model's own edits work the same way), /new starts a "
@@ -2093,15 +2103,22 @@ class Interactive:
             self.renderer.close_turn(Text(f"{status}: {summary}", style="err"))
         else:
             self.renderer.close_turn(Text.assemble(("✓ ", "ok"), (f"Worked for {tui.duration(elapsed)}", "dim")))
-            if not getattr(self, "titling", False) and session.auto_titles():
+            if not self.titling and session.auto_titles():
                 self.titling = True                       # one try per session opened: a failed one is not repeated
-                threading.Thread(target=session.auto_title, args=(self.dir,), name="freehand-title", daemon=True).start()
+                threading.Thread(target=self.name_session, args=(self.dir, self.cwd), name="freehand-title",
+                                 daemon=True).start()
         self.notify(elapsed, status)
         window = self.agent.cfg.get("context_window")
         if window and self.agent.meta["last_context_tokens"] >= 0.85 * window and status != "context_full":
             self.renderer.notice(f"The context is {100 * self.agent.meta['last_context_tokens'] / window:.0f}% full. "
                                  "The model sees this too and can trim its transcript; /context lets you do it.", "warn")
         return status in ("replied", "done")
+
+    def name_session(self, d: Path, cwd: Path) -> None:
+        title = session.auto_title(d)
+        if title and self.dir == d:  # /new or /resume may have switched away while naming ran
+            hooks.run_event("on_title_change", {"interface": "terminal", "session": d.name, "cwd": str(cwd),
+                                                "title": title}, cwd=cwd, blocking=False)
 
     # ---- commands --------------------------------------------------------------------------------------------------- #
     def set_session_config(self, key: str, value: Any) -> None:
@@ -2593,6 +2610,7 @@ class Interactive:
         elif cmd == "/rename":
             if arg:
                 session.set_title(self.dir, arg)
+                self.terminal_event("on_title_change", title=arg)
                 self.say(f"Renamed: {arg}", "dim")
             else:
                 self.say("Usage: /rename <title>", "dim")

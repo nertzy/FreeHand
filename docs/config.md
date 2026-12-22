@@ -357,9 +357,21 @@ Freehand has no sandbox: commands run with your account's permissions. See the
 | Key | Values | Default | Meaning |
 |---|---|---|---|
 | `shell_environment_policy` | object | inherit all | subprocess env policy: `inherit` (`all`/`core`/`none`), `ignore_default_excludes` (`false` scrubs `*KEY*`/`*SECRET*`/`*TOKEN*`), `exclude`, `include_only`, `set` |
-| `hooks` | `{"<event>": [...]}` | none | user-only lifecycle hooks (`on_session_start`, `pre_bash`, `post_bash`, `post_turn`); non-zero `pre_bash` blocks the command |
+| `hooks` | `{"<event>": [...]}` | none | user-only lifecycle hooks (see below); non-zero `pre_bash` blocks the command |
 | `model_catalog_url` | URL or `null` | `https://models.dev/api.json` | catalog used by `freehand models --sync` for context windows and pricing; `null` disables sync |
 | `projects` | `{"<path>": "trusted" \| "untrusted"}` | none | your answers to "Do you trust the files in this folder?": whether its `AGENTS.md` and project skills are loaded |
+
+Hooks receive a JSON object on stdin with `event`, `session` and `cwd`. `on_session_start` also names the
+`interface`: `terminal`, `web` or `headless`. Use `pre_bash` and `post_bash` for commands and `post_turn` for results.
+
+The interactive terminal also sends these events with `interface: "terminal"`:
+
+| Event | When it runs |
+|---|---|
+| `on_input` | A message is accepted for the model. `text` is the input as typed; `queued` is true for mid-turn input. |
+| `on_title_change` | The current session gets a generated or explicit `title`. |
+| `on_idle` | The worker settles, including after interrupted or failed turns. |
+| `on_session_end` | The terminal switches away from a session or exits normally. |
 
 Freehand waits for a hook's own command; processes the hook starts in the background keep running after it exits.
 Redirect such a process's output (`cmd > /dev/null 2>&1 &`, or to a log file): otherwise what it prints is kept in a
