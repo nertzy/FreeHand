@@ -310,7 +310,7 @@ class Controller:
         self.agent.log_to_stderr = False
         self.agent.observer = self.observe
         self.agent.steerable = True                # someone types here: a message can steer a running response
-        hooks.attach(self.agent, session_dir, cwd)
+        hooks.attach(self.agent, session_dir, cwd, interface="web")
         resumed = bool(self.agent.start())
         self.fresh = not resumed or not self.agent.items
         self.snaps = Snapshots(session_dir, Path(self.agent.cfg.get("workdir") or cwd))

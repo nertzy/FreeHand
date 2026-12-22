@@ -22,7 +22,8 @@ from typing import Any
 
 from freehand import session
 
-EVENTS = ("on_session_start", "pre_bash", "post_bash", "post_turn")
+EVENTS = ("on_session_start", "pre_bash", "post_bash", "post_turn",
+          "on_input", "on_title_change", "on_idle", "on_session_end")
 DEFAULT_TIMEOUT_S = 15.0
 MAX_TIMEOUT_S = 120.0
 
@@ -97,7 +98,7 @@ def run_event(event: str, payload: dict[str, Any], cwd: Path | None = None, *, b
     return None
 
 
-def attach(agent: Any, session_dir: Path, cwd: Path) -> None:
+def attach(agent: Any, session_dir: Path, cwd: Path, *, interface: str = "headless") -> None:
     """Wire user hooks onto *agent* without making runtime/ depend on hooks.py."""
     sid = session_dir.name
 
@@ -110,4 +111,5 @@ def attach(agent: Any, session_dir: Path, cwd: Path) -> None:
 
     agent.pre_bash_hook = pre_bash
     agent.post_bash_hook = post_bash
-    run_event("on_session_start", {"session": sid, "cwd": str(cwd)}, cwd=cwd, blocking=False)
+    run_event("on_session_start", {"session": sid, "cwd": str(cwd), "interface": interface},
+              cwd=cwd, blocking=False)
