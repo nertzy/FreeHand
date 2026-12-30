@@ -109,6 +109,7 @@ sharing.
 | `/mouse` | leave selection and scrolling to the terminal, or take them back (`mouse` in config) |
 | `/export` | save the session as a self-contained web page |
 | `/status`, `/usage` | model, credentials, context, token use, MCP servers and skills |
+| `/cd` | change the working directory for this session (`/cd -` goes back to the previous one) |
 | `/new` (or `/clear`), `/rename` | start a fresh session (in the same folder, as trusted as this one), name this one |
 | `/mcp` | your MCP servers; pick one to list its tools (`/mcp NAME`) |
 | `/login` | continue with ChatGPT or paste an API key (typed unseen) |

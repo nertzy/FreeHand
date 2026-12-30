@@ -30,7 +30,7 @@ from freehand import session
 from freehand.runtime import osutil
 
 EVENTS = ("on_session_start", "on_session_end", "pre_bash", "post_bash", "post_turn",
-          "on_input", "on_title_change", "on_idle")
+          "on_input", "on_title_change", "on_idle", "on_cwd_change")
 DEFAULT_TIMEOUT_S = 15.0
 DEFAULT_FOOTER_TIMEOUT_S = 5.0
 MAX_TIMEOUT_S = 120.0
@@ -297,12 +297,19 @@ def attach(agent: Any, session_dir: Path, cwd: Path, *, interface: str = "headle
     """Wire user hooks onto *agent* without making runtime/ depend on hooks.py."""
     sid = session_dir.name
 
+    def current_cwd() -> Path:
+        cfg = getattr(agent, "cfg", None)
+        where = cfg.get("workdir") if getattr(agent, "state_loaded", False) and isinstance(cfg, dict) else None
+        return Path(where) if isinstance(where, str) and where else cwd
+
     def pre_bash(command: str) -> str | None:
-        return run_event("pre_bash", {"session": sid, "cwd": str(cwd), "command": command}, cwd=cwd, blocking=True)
+        here = current_cwd()
+        return run_event("pre_bash", {"session": sid, "cwd": str(here), "command": command}, cwd=here, blocking=True)
 
     def post_bash(command: str, exit_code: int, duration_s: float) -> None:
-        run_event("post_bash", {"session": sid, "cwd": str(cwd), "command": command, "exit_code": exit_code,
-                                "duration_s": round(duration_s, 3)}, cwd=cwd, blocking=False)
+        here = current_cwd()
+        run_event("post_bash", {"session": sid, "cwd": str(here), "command": command, "exit_code": exit_code,
+                                "duration_s": round(duration_s, 3)}, cwd=here, blocking=False)
 
     agent.pre_bash_hook = pre_bash
     agent.post_bash_hook = post_bash

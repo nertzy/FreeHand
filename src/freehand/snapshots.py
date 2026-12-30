@@ -521,11 +521,18 @@ class Snapshots(_Store):
         self._left_out_at: dict[str, set[str]] = {}
         self.overwritten: tuple[str, list[str]] | None = None   # (commit of the files before, paths) after force
 
-    def entries(self) -> list[dict[str, Any]]:
+    def _workdir_key(self) -> str:
+        return str(self.workdir.resolve())
+
+    def _all_entries(self) -> list[dict[str, Any]]:
         try:
             return retained(json.loads(osutil.read_text(self.index)))
         except (FileNotFoundError, ValueError):
             return []
+
+    def entries(self) -> list[dict[str, Any]]:
+        key = self._workdir_key()
+        return [e for e in self._all_entries() if not e.get("workdir") or e["workdir"] == key]
 
     def has_checkpoint(self, commit: str) -> bool:
         """Whether *commit* is still one of this session's checkpoints (an undo drops it)."""
@@ -539,17 +546,33 @@ class Snapshots(_Store):
             raise SnapshotError("That file checkpoint is no longer in this session; only the conversation can go back.")
         return at
 
-    def _save(self, entries: list[dict[str, Any]]) -> None:
+    def _write_all(self, entries: list[dict[str, Any]]) -> None:
         """Through a temporary file: an interrupted write must not leave a truncated index that reads as no
         checkpoints at all (which silently drops the file history of every turn)."""
         tmp = self.index.with_name(f".{self.index.name}.{os.getpid()}.tmp")
         try:
-            tmp.write_text(json.dumps(entries[-MAX_CHECKPOINTS:], indent=1) + "\n", encoding="utf-8")
+            tmp.write_text(json.dumps(entries, indent=1) + "\n", encoding="utf-8")
             osutil.replace(tmp, self.index)
         except BaseException:
             with contextlib.suppress(OSError):  # Cleanup must not hide the original write error.
                 tmp.unlink()
             raise
+
+    def _save(self, entries: list[dict[str, Any]]) -> None:
+        key = self._workdir_key()
+        other = [e for e in self._all_entries() if e.get("workdir") and e["workdir"] != key]
+        self._write_all(other + entries[-MAX_CHECKPOINTS:])
+
+    def tag_unowned(self) -> None:
+        """Pin earlier untagged checkpoints to this workdir before switching directories."""
+        with self._locked():
+            all_entries = self._all_entries()
+            if not any(not e.get("workdir") for e in all_entries):
+                return
+            key = self._workdir_key()
+            for entry in all_entries:
+                entry.setdefault("workdir", key)
+            self._write_all(all_entries)
 
     def _commit(self, message: str, list_left_out: bool = False, *, paths: list[str] | None = None) -> str:
         with self._locked():
@@ -639,7 +662,8 @@ class Snapshots(_Store):
                 if gate and gate.expired:
                     return None
                 entries.append({"commit": commit, "label": label[:200], "time": time.time(),
-                                "owner": self.index.parent.name, "bytes": getattr(self._worker, "bytes_read", 0)})
+                                "owner": self.index.parent.name, "bytes": getattr(self._worker, "bytes_read", 0),
+                                "workdir": self._workdir_key()})
                 self._save(entries)
                 self._consecutive_timeouts = 0
                 self.disabled = None

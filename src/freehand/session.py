@@ -1138,6 +1138,17 @@ def set_title(d: Path, title: str) -> None:
     _atomic_write_json(path, data)
 
 
+def set_cwd(d: Path, cwd: Path) -> None:
+    path = d / "session.json"
+    data = json.loads(osutil.read_text(path))
+    where = str(cwd.resolve())
+    data["cwd"] = where
+    if data.get("project") is not None:
+        data["project"] = where
+    data.pop("worktree", None)
+    _atomic_write_json(path, data)
+
+
 TITLE_PROMPT = ("You name conversations. Given the start of one, reply with a title for it and nothing else: at most "
                 "six words, in the language the person writes in, without quotes, Markdown or a full stop. Do not "
                 "call a tool.")
@@ -1484,6 +1495,26 @@ def context_block(cwd: Path, max_chars: int = 40000, project: bool = True,
     if names:
         parts.append(mcp.note(names, own_command() + " mcp"))
     return "<context>\n" + "\n".join(parts) + "\n</context>\n\n"
+
+
+def cd_context(cwd: Path, max_chars: int = 40000, project: bool = True) -> str:
+    """Context shared with the model after /cd: the new environment, plus the new folder's instructions and
+    project-specific skills when trusted (user-level instructions and skills are already in the session)."""
+    parts = [f"<environment>\n{environment(cwd)}\n</environment>"]
+    if project:
+        for f in project_files(cwd):
+            text = osutil.read_text(f)
+            if len(text) > max_chars:
+                text = text[:max_chars] + f"\n…[truncated; full file: {f}]"
+            parts.append(f'<project_instructions path="{f}">\n{text.strip()}\n</project_instructions>')
+        user_skills = {s["name"]: s["path"] for s in skills(cwd, project=False)}
+        listed = [s for s in skills(cwd, project=True)
+                  if s["model_invocation"] and user_skills.get(s["name"]) != s["path"]]
+        if listed:
+            rows = "\n".join(f"- {s['name']}: {s['description']} ({s['path']})" for s in listed)
+            parts.append("<skills>\nProject skills for this directory, one file each. Read a file when your "
+                         f"task matches its description.\n{rows}\n</skills>")
+    return f"Working directory changed to {cwd}.\n<context>\n" + "\n".join(parts) + "\n</context>"
 
 
 def own_command() -> str:

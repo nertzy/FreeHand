@@ -64,6 +64,7 @@ COMMAND_GROUPS = [
         "/export": "save this session as a web page (or Markdown: /export notes.md)",
     }),
     ("Session", {
+        "/cd": "change the working directory for this session",
         "/new": "start a new session in this directory",
         "/resume": "switch to an earlier session (ctrl+a: every folder's; ctrl+r renames, ctrl+d deletes)",
         "/rename": "give this session a title",
@@ -89,7 +90,7 @@ COMMAND_GROUPS = [
     }),
 ]
 COMMANDS = {name: about for _, group in COMMAND_GROUPS for name, about in group.items()}
-NEEDS_ARG = {"/rename"}
+NEEDS_ARG = {"/rename", "/cd"}
 SCROLLBACK_LINES = 5000                   # of the conversation, written to the terminal on leaving the full screen
 # the words other coding agents use for these, so that habit does not end in "no command"; not in the menu
 ALIASES = {"/exit": "/quit", "/clear": "/new", "/branch": "/fork"}
@@ -1436,6 +1437,7 @@ class Interactive:
                  pt_input: Any = None, pt_output: Any = None, first: str | None = None,
                  overrides: dict[str, Any] | None = None) -> None:
         self.cwd = cwd
+        self.prev_cwd: Path | None = None
         # --model, --effort and the rest as given to this process: /new and /fork keep them, as the first one had
         self.overrides = dict(overrides or {})
         self.hidden_steps = 0                            # of a resumed session, not drawn (ctrl+o draws them)
@@ -2713,6 +2715,7 @@ class Interactive:
         skills = len(session.skills(self.cwd, cfg.get("project_instructions", True) is not False))
         grid.add_row("Extras", f"{servers} MCP server{'s' * (servers != 1)} (/mcp) · "
                                f"{skills} skill{'s' * (skills != 1)} (/skills)")
+        grid.add_row("Directory", short_path(self.cwd))
         grid.add_row("Session", short_path(self.dir))
         self.renderer.info(grid)
 
@@ -2942,6 +2945,8 @@ class Interactive:
             for s in found:
                 grid.add_row(s["name"], s["description"])
             self.renderer.info(grid if found else Text("No skills: `freehand skills` says where they go.", style="dim"))
+        elif cmd == "/cd":
+            self.cd(arg)
         elif cmd == "/new":
             self.open(session.create(self.cwd, interactive=True, overrides={**self.overrides, **self.permissions()}))
             self.forget_inputs()
@@ -2983,6 +2988,82 @@ class Interactive:
         elif cmd == "/copy":
             self.copy(arg)
         return None
+
+    def cd(self, arg: str) -> None:
+        """Switch this session's working directory (relative to current cwd, supports ~ and -)."""
+        if not arg:
+            self.say(f"Working directory: {short_path(self.cwd)}", "dim")
+            return
+        if arg == "-":
+            if self.prev_cwd is None:
+                self.say("No previous directory.", "dim")
+                return
+            target = self.prev_cwd
+        else:
+            raw = arg
+            if raw[:1] in ('"', "'"):
+                try:
+                    parts = shlex.split(raw)
+                    if parts:
+                        raw = parts[0]
+                except ValueError:
+                    pass
+            p = Path(raw).expanduser()
+            target = (p if p.is_absolute() else self.cwd / p).resolve()
+        if not target.exists():
+            self.say(f"No such directory: {short_path(target)}", "err")
+            return
+        if not target.is_dir():
+            self.say(f"Not a directory: {short_path(target)}", "err")
+            return
+        if target == self.cwd.resolve():
+            self.say(f"Already in {short_path(target)}", "dim")
+            return
+        trusted = session.trust(target)
+        if trusted is None:
+            rows = [("Yes, I trust this folder", "its AGENTS.md and project skills are loaded"),
+                    ("No", "its AGENTS.md and project skills are left out")]
+            pick = self.select(
+                "Do you trust the files in this folder?", rows, filterable=False,
+                subtitle=f"{session.project_key(target)}\n Either way, commands run with your permissions: Freehand "
+                         "has no sandbox. Use a container for code you do not trust.")
+            if pick is None:
+                self.say("Cancelled.", "dim")
+                return
+            trusted = pick == 0
+            session.set_trust(target, trusted)
+        self._wait_snapshot()
+        self.snaps.tag_unowned()
+        self.prev_cwd = self.cwd.resolve()
+        self.cwd = target
+        self.set_session_config("workdir", str(target))
+        self.set_session_config("project_instructions", bool(trusted))
+        session.set_cwd(self.dir, target)
+        hooks.run_event("on_cwd_change",
+                        {"interface": "terminal", "session": self.dir.name, "cwd": str(target),
+                         "previous_cwd": str(self.prev_cwd), "pid": os.getpid()},
+                        cwd=target, blocking=False)
+        self.renderer.workdir = target
+        self.snaps = Snapshots(self.dir, target)
+        self.snap_warned = False
+        self.status_cmd._cwd = target
+        self.status_cmd.trigger()
+        if self.prompt is not None:
+            self.prompt.files = inputs.FileIndex(target, project=self.file_project())
+            history = self.prompt.buffer.history
+            if isinstance(history, inputs.ProjectHistory):
+                history.cwd = str(target)
+            self.prompt.commands = self.menu_commands()
+        shared = False
+        if not self.fresh:
+            try:
+                self.agent.add_user_context(session.cd_context(target, project=bool(trusted)))
+                shared = True
+            except SessionBusy:
+                self.renderer.notice("The model is working on this session in another Freehand window or terminal; "
+                                     "the directory change was not shared.", "warn")
+        note = " · model notified" if shared else ""
+        self.say(f"Working directory: {short_path(target)}{note}", "dim")
 
     def permissions(self) -> dict[str, Any]:
         """The boundary this session runs in, for a session that takes its place (/new, a new sign-in)."""
