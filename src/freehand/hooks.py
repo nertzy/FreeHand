@@ -149,9 +149,18 @@ def run_event(event: str, payload: dict[str, Any], cwd: Path | None = None, *, b
     if not specs:
         return None
     full_payload = {"event": event, **payload}
+    inbox = None
     for spec in specs:
         try:
             returncode, out, err = _run_shell_json(spec["command"], full_payload, spec["timeout_s"], cwd=cwd)
+            if payload.get("touchtone_receiver") and returncode == 0 and len(out) <= 8192:
+                try:
+                    reply = json.loads(out)
+                except (ValueError, RecursionError):
+                    reply = None
+                path = reply.get("touchtone_inbox") if isinstance(reply, dict) else None
+                if isinstance(path, str) and "\x00" not in path and os.path.isabs(path):
+                    inbox = path
             reason = (err or out.strip())[:1000] if blocking and returncode != 0 else ""
         except subprocess.TimeoutExpired:
             if blocking:
@@ -163,7 +172,7 @@ def run_event(event: str, payload: dict[str, Any], cwd: Path | None = None, *, b
             continue
         if blocking and returncode != 0:
             return reason or f"hook exited with status {returncode}"
-    return None
+    return inbox
 
 
 def run_status_line_command(spec: dict[str, Any], payload: dict[str, Any], cwd: Path | None = None) -> str | None:
@@ -282,7 +291,7 @@ class StatusLineCommand:
                 self._cond.wait(timeout=min(remaining, 0.5))
 
 
-def attach(agent: Any, session_dir: Path, cwd: Path) -> None:
+def attach(agent: Any, session_dir: Path, cwd: Path, *, terminal_receiver: bool = False) -> str | None:
     """Wire user hooks onto *agent* without making runtime/ depend on hooks.py."""
     sid = session_dir.name
 
@@ -295,4 +304,7 @@ def attach(agent: Any, session_dir: Path, cwd: Path) -> None:
 
     agent.pre_bash_hook = pre_bash
     agent.post_bash_hook = post_bash
-    run_event("on_session_start", {"session": sid, "cwd": str(cwd)}, cwd=cwd, blocking=False)
+    start = {"session": sid, "cwd": str(cwd)}
+    if terminal_receiver:
+        start.update(touchtone_receiver=True, pid=os.getpid())
+    return run_event("on_session_start", start, cwd=cwd)
